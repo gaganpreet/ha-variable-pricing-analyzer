@@ -184,10 +184,20 @@ class EnergyPricingAnalyzer:
         if self.usage_data is None or self.pricing_data is None:
             raise ValueError("Must load usage and pricing data first")
         
+        # Fix timezone issues - make both timezone-naive for comparison
+        usage_data = self.usage_data.copy()
+        pricing_data = self.pricing_data.copy()
+        
+        # Convert both to timezone-naive
+        if hasattr(usage_data.index, 'tz') and usage_data.index.tz is not None:
+            usage_data.index = usage_data.index.tz_localize(None)
+        if hasattr(pricing_data.index, 'tz') and pricing_data.index.tz is not None:
+            pricing_data.index = pricing_data.index.tz_localize(None)
+        
         # Align data
-        common_index = self.usage_data.index.intersection(self.pricing_data.index)
-        usage = self.usage_data.loc[common_index, 'usage_kwh']
-        variable_price = self.pricing_data.loc[common_index, 'price_per_kwh']
+        common_index = usage_data.index.intersection(pricing_data.index)
+        usage = usage_data.loc[common_index, 'usage_kwh']
+        variable_price = pricing_data.loc[common_index, 'price_per_kwh']
         
         # Calculate costs
         variable_cost = (usage * variable_price).sum()
@@ -226,26 +236,36 @@ class EnergyPricingAnalyzer:
         if self.usage_data is None or self.pricing_data is None:
             raise ValueError("Must load usage and pricing data first")
         
+        # Fix timezone issues - make both timezone-naive for comparison
+        usage_data = self.usage_data.copy()
+        pricing_data = self.pricing_data.copy()
+        
+        # Convert both to timezone-naive
+        if hasattr(usage_data.index, 'tz') and usage_data.index.tz is not None:
+            usage_data.index = usage_data.index.tz_localize(None)
+        if hasattr(pricing_data.index, 'tz') and pricing_data.index.tz is not None:
+            pricing_data.index = pricing_data.index.tz_localize(None)
+        
         # Identify low and high price periods
-        price_percentiles = self.pricing_data['price_per_kwh'].quantile([0.25, 0.75])
+        price_percentiles = pricing_data['price_per_kwh'].quantile([0.25, 0.75])
         low_price_threshold = price_percentiles[0.25]
         high_price_threshold = price_percentiles[0.75]
         
         # Calculate average usage during different price periods
-        common_index = self.usage_data.index.intersection(self.pricing_data.index)
+        common_index = usage_data.index.intersection(pricing_data.index)
         
-        low_price_hours = self.pricing_data.loc[common_index, 'price_per_kwh'] <= low_price_threshold
-        high_price_hours = self.pricing_data.loc[common_index, 'price_per_kwh'] >= high_price_threshold
+        low_price_hours = pricing_data.loc[common_index, 'price_per_kwh'] <= low_price_threshold
+        high_price_hours = pricing_data.loc[common_index, 'price_per_kwh'] >= high_price_threshold
         
-        avg_usage_low_price = self.usage_data.loc[common_index[low_price_hours], 'usage_kwh'].mean()
-        avg_usage_high_price = self.usage_data.loc[common_index[high_price_hours], 'usage_kwh'].mean()
+        avg_usage_low_price = usage_data.loc[common_index[low_price_hours], 'usage_kwh'].mean()
+        avg_usage_high_price = usage_data.loc[common_index[high_price_hours], 'usage_kwh'].mean()
         
         # Estimate potential savings from load shifting (assuming 20% of high-price usage is flexible)
         flexible_load_percentage = 0.2
-        flexible_load = self.usage_data.loc[common_index[high_price_hours], 'usage_kwh'].sum() * flexible_load_percentage
+        flexible_load = usage_data.loc[common_index[high_price_hours], 'usage_kwh'].sum() * flexible_load_percentage
         
-        avg_high_price = self.pricing_data.loc[common_index[high_price_hours], 'price_per_kwh'].mean()
-        avg_low_price = self.pricing_data.loc[common_index[low_price_hours], 'price_per_kwh'].mean()
+        avg_high_price = pricing_data.loc[common_index[high_price_hours], 'price_per_kwh'].mean()
+        avg_low_price = pricing_data.loc[common_index[low_price_hours], 'price_per_kwh'].mean()
         
         potential_savings = flexible_load * (avg_high_price - avg_low_price)
         
@@ -390,11 +410,21 @@ def main():
     
     analyzer = EnergyPricingAnalyzer()
     
-    # Check if sample data exists
+    # Check for real data files first
+    usage_file = analyzer.data_dir / 'usage_data.csv'
+    energyzero_file = analyzer.data_dir / 'energyzero_pricing.csv'
     sample_usage_file = analyzer.data_dir / 'sample_usage_data.csv'
     sample_pricing_file = analyzer.data_dir / 'sample_variable_pricing.csv'
     
-    if not sample_usage_file.exists() or not sample_pricing_file.exists():
+    if usage_file.exists() and energyzero_file.exists():
+        print("\nUsing real Home Assistant usage data and EnergyZero pricing...")
+        usage_df = analyzer.load_home_assistant_data(str(usage_file))
+        pricing_df = analyzer.load_variable_pricing_data(str(energyzero_file))
+    elif usage_file.exists():
+        print("\nFound usage data but no pricing data. Please run fetch_variable_pricing.py first.")
+        print("Or provide your fixed rate for comparison with mock data.")
+        sys.exit(1)
+    elif not sample_usage_file.exists() or not sample_pricing_file.exists():
         print("\nNo data files found. Generating sample data for demonstration...")
         usage_df, pricing_df = analyzer.generate_sample_data()
     else:
@@ -403,7 +433,7 @@ def main():
         pricing_df = analyzer.load_variable_pricing_data(str(sample_pricing_file))
     
     # Set your fixed rate here (in EUR/kWh)
-    FIXED_RATE = 0.18  # Example: 18 cents per kWh
+    FIXED_RATE = 0.26338
     
     print(f"\nAnalyzing with fixed rate: {FIXED_RATE:.4f} EUR/kWh")
     print("-"*60)
