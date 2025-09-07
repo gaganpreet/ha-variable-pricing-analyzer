@@ -39,6 +39,58 @@ class EnergyPricingAnalyzer:
         self.usage_data = None
         self.pricing_data = None
 
+    def detect_and_exclude_gaps(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Detect gaps in hourly data and exclude entire days with missing hours
+
+        Args:
+            df: DataFrame with datetime index
+
+        Returns:
+            DataFrame with complete days only
+        """
+        if df.empty:
+            return df
+
+        # Create expected hourly range
+        expected_range = pd.date_range(
+            start=df.index.min(), end=df.index.max(), freq="H"
+        )
+
+        # Find missing timestamps
+        missing_timestamps = expected_range.difference(df.index)
+
+        if len(missing_timestamps) == 0:
+            print("✓ No gaps detected in usage data")
+            return df
+
+        # Group missing timestamps by date to identify incomplete days
+        missing_dates = set(missing_timestamps.date)
+        print(f"⚠ Found gaps affecting {len(missing_dates)} days:")
+
+        for date in sorted(missing_dates):
+            missing_hours_for_date = [
+                ts for ts in missing_timestamps if ts.date() == date
+            ]
+            print(f"  - {date}: {len(missing_hours_for_date)} missing hours")
+
+        # Exclude entire days that have any missing hours
+        complete_days_mask = ~pd.Series(df.index.date, index=df.index).isin(
+            missing_dates
+        )
+        clean_df = df.loc[complete_days_mask]
+
+        excluded_days = len(missing_dates)
+        total_days = (df.index.max() - df.index.min()).days + 1
+        completeness_pct = ((total_days - excluded_days) / total_days) * 100
+
+        print(f"📊 Excluded {excluded_days} incomplete days")
+        print(
+            f"📊 Analysis based on {completeness_pct:.1f}% complete data ({total_days - excluded_days}/{total_days} days)"
+        )
+
+        return clean_df
+
     def load_home_assistant_data(self, csv_file: str) -> pd.DataFrame:
         """
         Load energy usage data exported from Home Assistant.
@@ -52,6 +104,9 @@ class EnergyPricingAnalyzer:
         # Resample to hourly if needed
         if len(df) > 8760:  # More than hourly data for a year
             df = df.resample("h").sum()
+
+        # Detect and exclude days with gaps
+        df = self.detect_and_exclude_gaps(df)
 
         self.usage_data = df
         print(f"Loaded {len(df)} records from {df.index[0]} to {df.index[-1]}")
@@ -87,100 +142,112 @@ class EnergyPricingAnalyzer:
         self.pricing_data = df
         print(f"Loaded pricing data from {df.index[0]} to {df.index[-1]}")
         return df
-    
-    def fetch_energyzero_data(self, start_date: str, end_date: str, 
-                             include_vat: bool = True) -> pd.DataFrame:
+
+    def fetch_energyzero_data(
+        self, start_date: str, end_date: str, include_vat: bool = True
+    ) -> pd.DataFrame:
         """
         Fetch day-ahead electricity prices from EnergyZero API with intelligent caching
-        
+
         Args:
             start_date: Start date YYYY-MM-DD
-            end_date: End date YYYY-MM-DD  
+            end_date: End date YYYY-MM-DD
             include_vat: Include VAT/BTW in prices (default: True)
         """
-        output_file = self.data_dir / 'energyzero_pricing.csv'
-        
+        output_file = self.data_dir / "energyzero_pricing.csv"
+
         # Check if we have cached data that covers the requested period
         cached_data = None
         if output_file.exists():
             try:
                 cached_data = pd.read_csv(output_file)
-                cached_data['datetime'] = pd.to_datetime(cached_data['datetime'])
-                cached_data = cached_data.set_index('datetime').sort_index()
-                
-                cached_start = cached_data.index.min().strftime('%Y-%m-%d')
-                cached_end = cached_data.index.max().strftime('%Y-%m-%d')
-                
+                cached_data["datetime"] = pd.to_datetime(cached_data["datetime"])
+                cached_data = cached_data.set_index("datetime").sort_index()
+
+                cached_start = cached_data.index.min().strftime("%Y-%m-%d")
+                cached_end = cached_data.index.max().strftime("%Y-%m-%d")
+
                 # Check if cached data covers requested period
                 if cached_start <= start_date and cached_end >= end_date:
                     # Filter to requested period and return
-                    mask = (cached_data.index.date >= pd.Timestamp(start_date).date()) & \
-                           (cached_data.index.date <= pd.Timestamp(end_date).date())
+                    mask = (
+                        cached_data.index.date >= pd.Timestamp(start_date).date()
+                    ) & (cached_data.index.date <= pd.Timestamp(end_date).date())
                     filtered_data = cached_data.loc[mask]
-                    
-                    print(f"Using cached EnergyZero data ({len(filtered_data)} records)")
+
+                    print(
+                        f"Using cached EnergyZero data ({len(filtered_data)} records)"
+                    )
                     print(f"Cached data covers: {cached_start} to {cached_end}")
-                    print(f"Average price: {filtered_data['price_per_kwh'].mean():.4f} EUR/kWh")
-                    
+                    print(
+                        f"Average price: {filtered_data['price_per_kwh'].mean():.4f} EUR/kWh"
+                    )
+
                     self.pricing_data = filtered_data
                     return filtered_data
                 else:
-                    print(f"Cached data ({cached_start} to {cached_end}) doesn't cover requested period ({start_date} to {end_date})")
+                    print(
+                        f"Cached data ({cached_start} to {cached_end}) doesn't cover requested period ({start_date} to {end_date})"
+                    )
                     # Expand date range to include existing data to avoid gaps
                     start_date = min(start_date, cached_start)
                     end_date = max(end_date, cached_end)
                     print(f"Fetching expanded range: {start_date} to {end_date}")
-                    
+
             except Exception as e:
                 print(f"Error reading cached data: {e}")
                 cached_data = None
-        
+
         print(f"Fetching EnergyZero pricing data from {start_date} to {end_date}...")
-        
+
         base_url = "https://api.energyzero.nl/v1/energyprices"
-        
+
         try:
             # Convert dates to required format
-            start_dt = pd.Timestamp(start_date).strftime('%Y-%m-%dT%H:%M:%S.000Z')
-            end_dt = pd.Timestamp(end_date + ' 23:59:59').strftime('%Y-%m-%dT%H:%M:%S.999Z')
-            
+            start_dt = pd.Timestamp(start_date).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            end_dt = pd.Timestamp(end_date + " 23:59:59").strftime(
+                "%Y-%m-%dT%H:%M:%S.999Z"
+            )
+
             params = {
-                'fromDate': start_dt,
-                'tillDate': end_dt,
-                'interval': 4,  # Hourly data
-                'usageType': 1,  # Electricity
-                'inclBtw': str(include_vat).lower()
+                "fromDate": start_dt,
+                "tillDate": end_dt,
+                "interval": 4,  # Hourly data
+                "usageType": 1,  # Electricity
+                "inclBtw": str(include_vat).lower(),
             }
-            
+
             response = requests.get(base_url, params=params)
             response.raise_for_status()
             data = response.json()
-            
-            if 'Prices' not in data or not data['Prices']:
+
+            if "Prices" not in data or not data["Prices"]:
                 print("No pricing data returned from EnergyZero API")
                 return None
-                
+
             # Parse the pricing data
             records = []
-            for price_entry in data['Prices']:
-                records.append({
-                    'datetime': pd.to_datetime(price_entry['readingDate']),
-                    'price_per_kwh': float(price_entry['price'])
-                })
-                
+            for price_entry in data["Prices"]:
+                records.append(
+                    {
+                        "datetime": pd.to_datetime(price_entry["readingDate"]),
+                        "price_per_kwh": float(price_entry["price"]),
+                    }
+                )
+
             df = pd.DataFrame(records)
-            df = df.sort_values('datetime').set_index('datetime')
-            
+            df = df.sort_values("datetime").set_index("datetime")
+
             print(f"Fetched {len(df)} hourly EnergyZero price records")
             print(f"Average price: {df['price_per_kwh'].mean():.4f} EUR/kWh")
-            
+
             # Save to file (overwrites with expanded dataset)
             df.reset_index().to_csv(output_file, index=False)
             print(f"EnergyZero pricing data saved to {output_file}")
-            
+
             self.pricing_data = df
             return df
-            
+
         except requests.exceptions.RequestException as e:
             print(f"Error fetching EnergyZero data: {e}")
             return None
@@ -584,28 +651,25 @@ class EnergyPricingAnalyzer:
 def main():
     parser = argparse.ArgumentParser(
         description="Energy Pricing Analyzer for Home Assistant",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--fixed-rate", 
-        type=float, 
+        "--fixed-rate",
+        type=float,
         default=0.18,
-        help="Your fixed energy rate in EUR/kWh"
+        help="Your fixed energy rate in EUR/kWh",
     )
     parser.add_argument(
-        "--output-dir",
-        type=str,
-        default="./data",
-        help="Directory for output files"
+        "--output-dir", type=str, default="./data", help="Directory for output files"
     )
     parser.add_argument(
         "--no-vat",
         action="store_true",
-        help="Exclude VAT/BTW from EnergyZero pricing data"
+        help="Exclude VAT/BTW from EnergyZero pricing data",
     )
-    
+
     args = parser.parse_args()
-    
+
     print("Energy Pricing Analyzer for Home Assistant")
     print("=" * 60)
 
@@ -620,29 +684,37 @@ def main():
     if usage_file.exists():
         print("\nUsing real Home Assistant usage data...")
         usage_df = analyzer.load_home_assistant_data(str(usage_file))
-        
+
         # Get usage date range
-        start_date = usage_df.index.min().strftime('%Y-%m-%d')
-        end_date = usage_df.index.max().strftime('%Y-%m-%d')
-        
+        start_date = usage_df.index.min().strftime("%Y-%m-%d")
+        end_date = usage_df.index.max().strftime("%Y-%m-%d")
+
         if energyzero_file.exists():
             print("Found existing EnergyZero pricing data...")
             pricing_df = analyzer.load_variable_pricing_data(str(energyzero_file))
-            
+
             # Check if pricing data covers usage period
-            pricing_start = pricing_df.index.min().strftime('%Y-%m-%d')
-            pricing_end = pricing_df.index.max().strftime('%Y-%m-%d')
-            
+            pricing_start = pricing_df.index.min().strftime("%Y-%m-%d")
+            pricing_end = pricing_df.index.max().strftime("%Y-%m-%d")
+
             if pricing_start <= start_date and pricing_end >= end_date:
                 print("Pricing data covers usage period.")
             else:
-                print(f"Pricing data ({pricing_start} to {pricing_end}) doesn't fully cover usage period ({start_date} to {end_date})")
+                print(
+                    f"Pricing data ({pricing_start} to {pricing_end}) doesn't fully cover usage period ({start_date} to {end_date})"
+                )
                 print("Fetching fresh pricing data...")
-                pricing_df = analyzer.fetch_energyzero_data(start_date, end_date, include_vat=not args.no_vat)
+                pricing_df = analyzer.fetch_energyzero_data(
+                    start_date, end_date, include_vat=not args.no_vat
+                )
         else:
-            print(f"Automatically fetching EnergyZero pricing for usage period: {start_date} to {end_date}")
-            pricing_df = analyzer.fetch_energyzero_data(start_date, end_date, include_vat=not args.no_vat)
-            
+            print(
+                f"Automatically fetching EnergyZero pricing for usage period: {start_date} to {end_date}"
+            )
+            pricing_df = analyzer.fetch_energyzero_data(
+                start_date, end_date, include_vat=not args.no_vat
+            )
+
         if pricing_df is None:
             print("Failed to get pricing data. Exiting.")
             sys.exit(1)
