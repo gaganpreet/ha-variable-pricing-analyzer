@@ -91,13 +91,50 @@ class EnergyPricingAnalyzer:
     def fetch_energyzero_data(self, start_date: str, end_date: str, 
                              include_vat: bool = True) -> pd.DataFrame:
         """
-        Fetch day-ahead electricity prices from EnergyZero API
+        Fetch day-ahead electricity prices from EnergyZero API with intelligent caching
         
         Args:
             start_date: Start date YYYY-MM-DD
             end_date: End date YYYY-MM-DD  
             include_vat: Include VAT/BTW in prices (default: True)
         """
+        output_file = self.data_dir / 'energyzero_pricing.csv'
+        
+        # Check if we have cached data that covers the requested period
+        cached_data = None
+        if output_file.exists():
+            try:
+                cached_data = pd.read_csv(output_file)
+                cached_data['datetime'] = pd.to_datetime(cached_data['datetime'])
+                cached_data = cached_data.set_index('datetime').sort_index()
+                
+                cached_start = cached_data.index.min().strftime('%Y-%m-%d')
+                cached_end = cached_data.index.max().strftime('%Y-%m-%d')
+                
+                # Check if cached data covers requested period
+                if cached_start <= start_date and cached_end >= end_date:
+                    # Filter to requested period and return
+                    mask = (cached_data.index.date >= pd.Timestamp(start_date).date()) & \
+                           (cached_data.index.date <= pd.Timestamp(end_date).date())
+                    filtered_data = cached_data.loc[mask]
+                    
+                    print(f"Using cached EnergyZero data ({len(filtered_data)} records)")
+                    print(f"Cached data covers: {cached_start} to {cached_end}")
+                    print(f"Average price: {filtered_data['price_per_kwh'].mean():.4f} EUR/kWh")
+                    
+                    self.pricing_data = filtered_data
+                    return filtered_data
+                else:
+                    print(f"Cached data ({cached_start} to {cached_end}) doesn't cover requested period ({start_date} to {end_date})")
+                    # Expand date range to include existing data to avoid gaps
+                    start_date = min(start_date, cached_start)
+                    end_date = max(end_date, cached_end)
+                    print(f"Fetching expanded range: {start_date} to {end_date}")
+                    
+            except Exception as e:
+                print(f"Error reading cached data: {e}")
+                cached_data = None
+        
         print(f"Fetching EnergyZero pricing data from {start_date} to {end_date}...")
         
         base_url = "https://api.energyzero.nl/v1/energyprices"
@@ -137,8 +174,7 @@ class EnergyPricingAnalyzer:
             print(f"Fetched {len(df)} hourly EnergyZero price records")
             print(f"Average price: {df['price_per_kwh'].mean():.4f} EUR/kWh")
             
-            # Save to file
-            output_file = self.data_dir / 'energyzero_pricing.csv'
+            # Save to file (overwrites with expanded dataset)
             df.reset_index().to_csv(output_file, index=False)
             print(f"EnergyZero pricing data saved to {output_file}")
             
