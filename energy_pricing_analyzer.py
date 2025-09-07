@@ -16,16 +16,18 @@ Compares historical energy usage with variable vs fixed pricing
 # ]
 # ///
 
+import argparse
+import json
+import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-from datetime import datetime, timedelta
-import json
 import requests
-from pathlib import Path
-import numpy as np
-from typing import Dict, List, Tuple, Optional
+import sys
 import warnings
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Dict, List, Tuple, Optional
 
 warnings.filterwarnings("ignore")
 
@@ -85,6 +87,67 @@ class EnergyPricingAnalyzer:
         self.pricing_data = df
         print(f"Loaded pricing data from {df.index[0]} to {df.index[-1]}")
         return df
+    
+    def fetch_energyzero_data(self, start_date: str, end_date: str, 
+                             include_vat: bool = True) -> pd.DataFrame:
+        """
+        Fetch day-ahead electricity prices from EnergyZero API
+        
+        Args:
+            start_date: Start date YYYY-MM-DD
+            end_date: End date YYYY-MM-DD  
+            include_vat: Include VAT/BTW in prices (default: True)
+        """
+        print(f"Fetching EnergyZero pricing data from {start_date} to {end_date}...")
+        
+        base_url = "https://api.energyzero.nl/v1/energyprices"
+        
+        try:
+            # Convert dates to required format
+            start_dt = pd.Timestamp(start_date).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+            end_dt = pd.Timestamp(end_date + ' 23:59:59').strftime('%Y-%m-%dT%H:%M:%S.999Z')
+            
+            params = {
+                'fromDate': start_dt,
+                'tillDate': end_dt,
+                'interval': 4,  # Hourly data
+                'usageType': 1,  # Electricity
+                'inclBtw': str(include_vat).lower()
+            }
+            
+            response = requests.get(base_url, params=params)
+            response.raise_for_status()
+            data = response.json()
+            
+            if 'Prices' not in data or not data['Prices']:
+                print("No pricing data returned from EnergyZero API")
+                return None
+                
+            # Parse the pricing data
+            records = []
+            for price_entry in data['Prices']:
+                records.append({
+                    'datetime': pd.to_datetime(price_entry['readingDate']),
+                    'price_per_kwh': float(price_entry['price'])
+                })
+                
+            df = pd.DataFrame(records)
+            df = df.sort_values('datetime').set_index('datetime')
+            
+            print(f"Fetched {len(df)} hourly EnergyZero price records")
+            print(f"Average price: {df['price_per_kwh'].mean():.4f} EUR/kWh")
+            
+            # Save to file
+            output_file = self.data_dir / 'energyzero_pricing.csv'
+            df.reset_index().to_csv(output_file, index=False)
+            print(f"EnergyZero pricing data saved to {output_file}")
+            
+            self.pricing_data = df
+            return df
+            
+        except requests.exceptions.RequestException as e:
+            print(f"Error fetching EnergyZero data: {e}")
+            return None
 
     def generate_sample_data(
         self, start_date: str = "2024-01-01", end_date: str = "2024-12-31"
@@ -483,10 +546,34 @@ class EnergyPricingAnalyzer:
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Energy Pricing Analyzer for Home Assistant",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--fixed-rate", 
+        type=float, 
+        default=0.18,
+        help="Your fixed energy rate in EUR/kWh"
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=str,
+        default="./data",
+        help="Directory for output files"
+    )
+    parser.add_argument(
+        "--no-vat",
+        action="store_true",
+        help="Exclude VAT/BTW from EnergyZero pricing data"
+    )
+    
+    args = parser.parse_args()
+    
     print("Energy Pricing Analyzer for Home Assistant")
     print("=" * 60)
 
-    analyzer = EnergyPricingAnalyzer()
+    analyzer = EnergyPricingAnalyzer(args.output_dir)
 
     # Check for real data files first
     usage_file = analyzer.data_dir / "usage_data.csv"
@@ -494,16 +581,35 @@ def main():
     sample_usage_file = analyzer.data_dir / "sample_usage_data.csv"
     sample_pricing_file = analyzer.data_dir / "sample_variable_pricing.csv"
 
-    if usage_file.exists() and energyzero_file.exists():
-        print("\nUsing real Home Assistant usage data and EnergyZero pricing...")
+    if usage_file.exists():
+        print("\nUsing real Home Assistant usage data...")
         usage_df = analyzer.load_home_assistant_data(str(usage_file))
-        pricing_df = analyzer.load_variable_pricing_data(str(energyzero_file))
-    elif usage_file.exists():
-        print(
-            "\nFound usage data but no pricing data. Please run fetch_variable_pricing.py first."
-        )
-        print("Or provide your fixed rate for comparison with mock data.")
-        sys.exit(1)
+        
+        # Get usage date range
+        start_date = usage_df.index.min().strftime('%Y-%m-%d')
+        end_date = usage_df.index.max().strftime('%Y-%m-%d')
+        
+        if energyzero_file.exists():
+            print("Found existing EnergyZero pricing data...")
+            pricing_df = analyzer.load_variable_pricing_data(str(energyzero_file))
+            
+            # Check if pricing data covers usage period
+            pricing_start = pricing_df.index.min().strftime('%Y-%m-%d')
+            pricing_end = pricing_df.index.max().strftime('%Y-%m-%d')
+            
+            if pricing_start <= start_date and pricing_end >= end_date:
+                print("Pricing data covers usage period.")
+            else:
+                print(f"Pricing data ({pricing_start} to {pricing_end}) doesn't fully cover usage period ({start_date} to {end_date})")
+                print("Fetching fresh pricing data...")
+                pricing_df = analyzer.fetch_energyzero_data(start_date, end_date, include_vat=not args.no_vat)
+        else:
+            print(f"Automatically fetching EnergyZero pricing for usage period: {start_date} to {end_date}")
+            pricing_df = analyzer.fetch_energyzero_data(start_date, end_date, include_vat=not args.no_vat)
+            
+        if pricing_df is None:
+            print("Failed to get pricing data. Exiting.")
+            sys.exit(1)
     elif not sample_usage_file.exists() or not sample_pricing_file.exists():
         print("\nNo data files found. Generating sample data for demonstration...")
         usage_df, pricing_df = analyzer.generate_sample_data()
@@ -512,8 +618,8 @@ def main():
         usage_df = analyzer.load_home_assistant_data(str(sample_usage_file))
         pricing_df = analyzer.load_variable_pricing_data(str(sample_pricing_file))
 
-    # Set your fixed rate here (in EUR/kWh)
-    FIXED_RATE = 0.26338
+    # Use fixed rate from command line arguments
+    FIXED_RATE = args.fixed_rate
 
     print(f"\nAnalyzing with fixed rate: {FIXED_RATE:.4f} EUR/kWh")
     print("-" * 60)
