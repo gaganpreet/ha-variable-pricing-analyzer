@@ -131,3 +131,14 @@ Ensure your Home Assistant has:
 
 For Home Assistant DSMR integration help:
 https://www.home-assistant.io/integrations/dsmr/
+
+## Credits
+
+This project was developed with the assistance of [Claude](https://claude.ai/), Anthropic's AI assistant, which helped with:
+- System architecture and code structure
+- Home Assistant WebSocket API integration
+- EnergyZero API integration with intelligent caching
+- Data processing and gap detection algorithms
+- CLI interface design and user experience
+
+The code has been functionally tested but not formally reviewed for security or best practices.
