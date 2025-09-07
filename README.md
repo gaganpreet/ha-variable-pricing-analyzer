@@ -1,69 +1,71 @@
 # Home Assistant Variable Pricing Analyzer
 
-This tool helps you determine whether switching from a fixed energy contract to variable pricing would be beneficial based on your historical usage patterns.
+This tool helps you determine whether switching from a fixed energy contract to variable pricing would be beneficial based on your historical usage patterns. Specifically designed for Netherlands users with Home Assistant DSMR integration and EnergyZero variable pricing.
 
 ## Features
 
-- Compares fixed vs variable energy pricing using your actual usage data
-- Calculates potential savings or additional costs
-- Identifies load-shifting opportunities for additional savings
-- Generates comprehensive visual reports
-- Provides monthly breakdown and cumulative savings analysis
+- **Automatic data fetching**: Pulls usage data from Home Assistant and pricing from EnergyZero API
+- **Multi-sensor support**: Handles day/night tariffs and renamed sensors automatically
+- **Cost comparison**: Fixed vs variable pricing analysis with detailed breakdown
+- **Load-shifting opportunities**: Identifies potential additional savings
+- **Visual reports**: Comprehensive charts and analysis
+- **CLI interface**: Easy to use command-line tool
 
 ## Requirements
 
-Python 3.9+ with pip-tools or pipx for inline dependency management.
+- Python 3.9+ with uv package manager
+- Home Assistant with DSMR integration
+- Home Assistant Long-term Statistics enabled
 
 ## Quick Start
 
-### 1. Run with Sample Data (Demo)
+### 1. Fetch Your Home Assistant Usage Data
+
+First, export your energy usage data:
 
 ```bash
-python energy_pricing_analyzer.py
+uv run fetch_home_assistant_data.py
 ```
 
-This will generate sample data and run the analysis to demonstrate the tool's capabilities.
+This will automatically discover your energy dashboard sensors and export 1 year of hourly usage data to `data/home_assistant_usage.csv`.
 
-### 2. Run with Your Own Data
+### 2. Run the Analysis
 
-#### Step 1: Export Your Home Assistant Data
-
-From Home Assistant, export your energy usage data. You need:
-- **Usage data**: CSV file with columns `datetime` and `usage_kwh`
-- **Time period**: Ideally 1 year of hourly data
-
-To export from Home Assistant:
-1. Go to Developer Tools > Services
-2. Use `recorder.statistics_during_period` service
-3. Export your DSMR electricity consumption sensor data
-4. Convert to CSV format with required columns
-
-#### Step 2: Obtain Variable Pricing Data
-
-You need historical variable pricing data for your region:
-- **Format**: CSV with columns `datetime` and `price_per_kwh`
-- **Sources**: 
-  - ENTSO-E (for European day-ahead prices)
-  - Your energy provider's API
-  - Energy market data providers
-
-#### Step 3: Modify the Script
-
-Edit `energy_pricing_analyzer.py` main function:
-
-```python
-# Replace these lines:
-usage_df = analyzer.load_home_assistant_data('path/to/your/usage_data.csv')
-pricing_df = analyzer.load_variable_pricing_data('path/to/your/pricing_data.csv')
-
-# Set your current fixed rate (EUR/kWh)
-FIXED_RATE = 0.18  # Your actual fixed rate
-```
-
-#### Step 4: Run the Analysis
+Analyze your usage against EnergyZero variable pricing:
 
 ```bash
-python energy_pricing_analyzer.py
+uv run energy_pricing_analyzer.py --fixed-rate 0.25
+```
+
+The analyzer will automatically:
+- Load your Home Assistant usage data
+- Fetch EnergyZero pricing for your usage period
+- Generate detailed cost comparison
+- Create visual reports and recommendations
+
+## CLI Options
+
+```bash
+uv run energy_pricing_analyzer.py [options]
+
+Options:
+  --fixed-rate RATE     Your current fixed rate in EUR/kWh (required)
+  --output-dir DIR      Output directory for reports (default: ./data)
+  --no-vat             Exclude VAT from EnergyZero prices (default: include VAT)
+  -h, --help           Show help message
+```
+
+## Example Usage
+
+```bash
+# Basic analysis with your fixed rate
+uv run energy_pricing_analyzer.py --fixed-rate 0.28
+
+# Save reports to custom directory
+uv run energy_pricing_analyzer.py --fixed-rate 0.25 --output-dir ./reports
+
+# Exclude VAT from variable pricing
+uv run energy_pricing_analyzer.py --fixed-rate 0.22 --no-vat
 ```
 
 ## Output Files
@@ -71,70 +73,61 @@ python energy_pricing_analyzer.py
 The analyzer creates:
 - `data/analysis_report.png` - Visual report with charts
 - `data/detailed_analysis.xlsx` - Excel file with detailed breakdown
-- Console output with recommendation
-
-## Data Format Examples
-
-### Usage Data CSV Format
-```csv
-datetime,usage_kwh
-2024-01-01 00:00:00,0.5
-2024-01-01 01:00:00,0.3
-2024-01-01 02:00:00,0.2
-...
-```
-
-### Pricing Data CSV Format
-```csv
-datetime,price_per_kwh
-2024-01-01 00:00:00,0.152
-2024-01-01 01:00:00,0.134
-2024-01-01 02:00:00,0.128
-...
-```
+- `data/energyzero_pricing.csv` - Downloaded EnergyZero pricing data
+- Console output with clear recommendation
 
 ## Understanding the Results
 
-The tool provides:
+The analysis provides:
 
 1. **Total Cost Comparison**: Fixed vs variable pricing total costs
 2. **Monthly Breakdown**: See which months benefit most from variable pricing
 3. **Cumulative Savings**: Track savings accumulation over time
-4. **Price Distribution**: Understand price volatility
+4. **Price Distribution**: Understand EnergyZero price volatility
 5. **Usage Patterns**: Identify when you use most energy vs price peaks
 6. **Load Shifting Potential**: Estimate additional savings from shifting flexible loads
 
 ## Recommendation Logic
 
 The tool recommends switching to variable pricing if:
-- Total annual cost with variable pricing < fixed rate cost
+- Total annual cost with EnergyZero variable pricing < fixed rate cost
 - Consistent monthly savings pattern
 - Your usage pattern doesn't align with peak pricing hours
 
 ## Tips for Maximum Savings with Variable Pricing
 
-1. **Shift flexible loads** to low-price hours (night/early morning)
-2. **Use smart appliances** with delayed start features
-3. **Charge EVs** during off-peak hours
-4. **Run high-consumption appliances** (dishwasher, washing machine) at night
-5. **Monitor day-ahead prices** to plan energy-intensive activities
+1. **Monitor day-ahead prices** - EnergyZero prices are published daily
+2. **Shift flexible loads** to low-price hours (typically night/early morning)
+3. **Use smart appliances** with delayed start features
+4. **Charge EVs** during off-peak hours
+5. **Run high-consumption appliances** (dishwasher, washing machine) at night
 
-## Customization
+## Home Assistant Integration Setup
 
-You can modify the script to:
-- Add network/distribution costs
-- Include taxes and fees
-- Account for different tariff structures
-- Add solar production offset
-- Include battery storage optimization
+Ensure your Home Assistant has:
+1. **DSMR integration** configured and working
+2. **Energy dashboard** configured with your electricity sensors
+3. **Long-term Statistics** enabled (default)
+4. **Accessible via network** for the data fetching script
 
-## Support
+## Troubleshooting
 
-For Home Assistant DSMR integration issues, refer to:
+### Common Issues
+
+**"No usage data found"**
+- Run `fetch_home_assistant_data.py` first
+- Check Home Assistant energy dashboard configuration
+- Verify DSMR integration is working
+
+**"EnergyZero API error"**
+- Check internet connection
+- Verify date ranges are not too far in the past
+- EnergyZero data typically available for recent months
+
+**"Multiple sensors detected"**
+- The tool automatically handles day/night tariffs
+- Sensor renaming is handled automatically
+- All configured energy dashboard sensors are merged
+
+For Home Assistant DSMR integration help:
 https://www.home-assistant.io/integrations/dsmr/
-
-For variable pricing data sources:
-- Netherlands: ENTSO-E, APX
-- Belgium: Belpex
-- Germany: EPEX Spot
-- UK: N2EX
